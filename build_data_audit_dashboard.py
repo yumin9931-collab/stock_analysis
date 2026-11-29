@@ -13,7 +13,20 @@ def safe_read_csv(path: str) -> pd.DataFrame:
         except Exception:
             return pd.DataFrame()
     return pd.DataFrame()
-
+  
+def clean_display_sector(val) -> str:
+  if val is None or pd.isna(val):
+    return "미분류 (값 없음)"
+  s = str(val).strip()
+  if not s or s.lower() in {"nan", "none", "null"}:
+    return "미분류 (빈 값)"
+  # '(업종명 :' 처럼 콜론 뒤가 비어 있거나 깨진 경우
+  if re.fullmatch(r"\(?\s*업종명\s*:?\s*\)?", s):
+    return f"미분류 (파싱 절단: {s})"
+  # '07/21 00:58' 같은 날짜/시각 문자열이 업종에 들어간 경우
+  if re.match(r"^\d{2}/\d{2}\s+\d{2}:\d{2}", s):
+    return f"미분류 (시각 혼입: {s})"
+  return s
 
 def collect_load_summary() -> dict:
     summary = {
@@ -87,49 +100,47 @@ def collect_defects() -> tuple[pd.DataFrame, pd.DataFrame]:
     rows = []
 
     ext_df = safe_read_csv("results_spec1_spec2/defects_extreme_ret.csv")
-    if not ext_df.empty:
-        for _, r in ext_df.iterrows():
-            raw_s = str(r.get("raw_sector", ""))
-            sec_s = str(r.get("sector", "미분류"))
-            ret_v = r.get("ret", "")
-            reason_v = str(r.get("reason", "abs(daily_ret) > 0.50"))
+   if not ext_df.empty:
+      for _, r in ext_df.iterrows():
+        raw_orig = str(r.get("raw_sector", "")).strip()
+        raw_clean = clean_display_sector(r.get("raw_sector", ""))
+        sec_s = str(r.get("sector", "미분류")).strip() or "미분류"
+        ret_v = r.get("ret", "")
+        reason_v = str(r.get("reason", "abs(daily_ret) > 0.50"))
 
-            is_sector_err = (
-                "(업종명" in raw_s
-                or ":" in raw_s
-                or "/" in raw_s
-                or sec_s == "미분류"
-            )
-            dtype = (
-                "원시 sector 파싱 오류 (업종명 : 등)"
-                if is_sector_err and pd.isna(ret_v)
-                else "±50% 초과 이상치(액면분할/감자/파싱)"
-            )
+        is_sector_err = (
+            "(업종명" in raw_orig
+            or ":" in raw_orig
+            or "/" in raw_orig
+            or sec_s == "미분류"
+            or "미분류" in raw_clean
+        )
+        dtype = (
+            "원시 sector 파싱 오류 (업종명 : 등)"
+            if is_sector_err and pd.isna(ret_v)
+            else "±50% 초과 이상치(액면분할/감자/파싱)"
+        )
 
-            rows.append(
-                {
-                    "defect_type": dtype,
-                    "date": str(r.get("date", "")),
-                    "code": str(r.get("code", "")),
-                    "name": str(r.get("name", "")),
-                    "sector": sec_s,
-                    "raw_sector": raw_s,
-                    "detail": f"ret={ret_v} | {reason_v}",
-                }
-            )
+        rows.append({
+            "defect_type": dtype,
+            "date": str(r.get("date", "")),
+            "code": str(r.get("code", "")),
+            "name": str(r.get("name", "")),
+            "sector": sec_s,
+            "raw_sector": raw_clean,
+            "detail": f"ret={ret_v} | {reason_v}",
+        })
 
-            if is_sector_err and dtype != "원시 sector 파싱 오류 (업종명 : 등)":
-                rows.append(
-                    {
-                        "defect_type": "원시 sector 파싱 오류 (업종명 : 등)",
-                        "date": str(r.get("date", "")),
-                        "code": str(r.get("code", "")),
-                        "name": str(r.get("name", "")),
-                        "sector": sec_s,
-                        "raw_sector": raw_s,
-                        "detail": f"원시 라벨 '{raw_s}' -> '{sec_s}' 정제",
-                    }
-                )
+        if is_sector_err and dtype != "원시 sector 파싱 오류 (업종명 : 등)":
+          rows.append({
+              "defect_type": "원시 sector 파싱 오류 (업종명 : 등)",
+              "date": str(r.get("date", "")),
+              "code": str(r.get("code", "")),
+              "name": str(r.get("name", "")),
+              "sector": sec_s,
+              "raw_sector": raw_clean,
+              "detail": f"원시 '{raw_orig or '비어있음'}' -> '{raw_clean}' / sector='{sec_s}'",
+          })
 
     small_df = safe_read_csv("results_spec1_spec2/defects_excluded_small_sectors.csv")
     if not small_df.empty:
